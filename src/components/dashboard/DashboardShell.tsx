@@ -30,7 +30,7 @@ import { getTransactions, getTransactionSummary, reverseTransaction } from "@/li
 
 import { formatDate } from "@/utils/dateFormat";
 
-import { CalendarDays, ChartPie, CircleCheckBig, HandCoins, PiggyBank, Plus, ReceiptText, RefreshCw, TrendingDown, TrendingUp, WalletCards } from "lucide-react";
+import { CalendarDays, ChartPie, CircleCheckBig, HandCoins, PiggyBank, Plus, ReceiptText, RefreshCw, Trash2, TrendingDown, TrendingUp, Wallet, WalletCards } from "lucide-react";
 
 
 import Link from "next/link";
@@ -43,9 +43,12 @@ import {
 
 } from "lucide-react";
 
-import CreateFundModal, { AllocateFundModal, ReleaseFundModal } from "@/components/dashboard/FundModal";
-import { allocateFund, createFund, getFunds, releaseFund } from "@/lib/FundApi";
+import CreateFundModal, { AllocateFundModal, DeleteFundModal, ReleaseFundModal } from "@/components/dashboard/FundModal";
+import { allocateFund, createFund, deleteFund, getFunds, releaseFund } from "@/lib/FundApi";
 import { Fund } from "@/types/fund";
+import { IncomeRecord } from "@/types/Income";
+import { getExpectedIncome, receiveExpectedIncome } from "@/lib/incomeApi";
+import { DashboardResponse } from "@/types/dashboard";
 
 
 export default function DashboardShell() {
@@ -53,29 +56,36 @@ export default function DashboardShell() {
 
 
     const currentMonth = new Date().toLocaleString("default", { month: "long", });
+    const today = new Date().toLocaleDateString("en-CA");
+    const [incomeRecords, setIncomeRecords] = useState<IncomeRecord[]>([]);
+
+    const unrecordedIncome = incomeRecords.filter(
+        (income) => income.expectedDate <= today
+    );
+
+    const upcomingIncome = incomeRecords.filter(
+        (income) => income.expectedDate > today
+    );
+
+    const [fundToDelete, setFundToDelete] = useState<Fund | null>(null);
 
 
 
-    type DashboardStats = {
-
-        currentBalance: number;
-        protectedBills: number;
-        spendableAmount: number;
-        accountBalance: number;
-
-    };
-
-    const [stats, setDashBoardStats] = useState<DashboardStats>({
-
+    const [stats, setDashBoardStats] = useState<DashboardResponse>({
         currentBalance: 0,
-
         protectedBills: 0,
-
-        spendableAmount: 0,
-
         accountBalance: 0,
-
-
+        spendableAmount: 0,
+        billProjection: {
+            nextIncomeDate: null,
+            billsDueBeforeNextIncome: 0,
+            coveredByFunds: 0,
+            neededFromMainBalance: 0,
+            projectedMainBalance: 0,
+            coveredBillsAmount: 0,
+            coveragePercentage: 0,
+            monthlyBillsTotal: 0,
+        },
     });
 
     const availableBalance = Math.max(
@@ -140,9 +150,6 @@ export default function DashboardShell() {
     );
 
 
-
-
-
     const [bills, setBills] = useState<BillResponse[]>([]);
 
     const [transactions, setTransactions] = useState<TransactionResponse[]>([]);
@@ -157,6 +164,13 @@ export default function DashboardShell() {
 
     const [transactionSummary, setTransactionSummary] = useState<TransactionSummaryResponse | null>(null);
 
+    const [receivedAmount, setReceivedAmount] = useState("");
+    const [receivedDate, setReceivedDate] = useState(
+        new Date().toLocaleDateString("en-CA")
+    );
+    const [incomeFundId, setIncomeFundId] = useState<number | null>(null);
+    const [incomeError, setIncomeError] = useState("");
+    const [receivingIncome, setReceivingIncome] = useState(false);
 
     const [funds, setFunds] = useState<Fund[]>([]);
 
@@ -164,11 +178,38 @@ export default function DashboardShell() {
 
     const [selectedFund, setSelectedFund] = useState<Fund | null>(null);
 
-    const [fundAction, setFundAction] = useState<
-        "allocate" | "release" | null
-    >(null);
+    const [fundAction, setFundAction] = useState<"allocate" | "release" | "delete" | null>(null);
 
     const [billFundId, setBillFundId] = useState<number | null>(null);
+    const [incomeToReceive, setIncomeToReceive] = useState<IncomeRecord | null>(null);
+
+    const formatCurrency = (amount: number) =>
+        amount.toLocaleString("en-US", {
+            style: "currency",
+            currency: "USD",
+        });
+
+    const projection = stats?.billProjection;
+
+    const coveragePercentage = !projection
+        ? 0
+        : projection.monthlyBillsTotal === 0
+            ? 100
+            : projection.coveragePercentage;
+
+    const todayDate = new Date();
+
+    const nextIncomeDate = projection?.nextIncomeDate;
+
+    const cutoffDate = nextIncomeDate
+        ? new Date(`${nextIncomeDate}T00:00:00`)
+        : new Date(todayDate.getFullYear(), todayDate.getMonth() + 1, 0);
+
+    const formattedCutoffDate = cutoffDate.toLocaleDateString("en-US", {
+        month: "long",
+        day: "numeric",
+    });
+
 
     const handleCreateFund = async (
         name: string,
@@ -195,8 +236,58 @@ export default function DashboardShell() {
         await loadDashboard();
     };
 
+
+    const handleDeleteFund = async (fundId: number) => {
+        await deleteFund(fundId);
+        await loadDashboard();
+    };
+
+
     const [paymentFundId, setPaymentFundId] = useState<number | null>(null);
 
+
+    const handleReceiveIncome = async () => {
+        if (!incomeToReceive || receivingIncome) return;
+
+        const amount = receivedAmount.trim() === ""
+            ? incomeToReceive.expectedAmount
+            : Number(receivedAmount);
+
+        if (!Number.isFinite(amount) || amount <= 0) {
+            setIncomeError("Enter a valid amount greater than zero.");
+            return;
+        }
+
+        if (!receivedDate) {
+            setIncomeError("Select the date received.");
+            return;
+        }
+
+        setReceivingIncome(true);
+        setIncomeError("");
+
+        try {
+            await receiveExpectedIncome(incomeToReceive.id, {
+                amount,
+                date: receivedDate,
+                fundId: incomeFundId,
+            });
+            await loadDashboard();
+
+            setIncomeToReceive(null);
+            setReceivedAmount("");
+            setIncomeFundId(null);
+
+            // Refresh dashboard data here.
+
+        } catch (error) {
+            setIncomeError(
+                error instanceof Error ? error.message : "Failed to record income."
+            );
+        } finally {
+            setReceivingIncome(false);
+        }
+    };
 
     const handleMarkAsPaid = async (billId: number, paidDate: string, amount: number, paymentFundId: number | null) => {
 
@@ -235,188 +326,144 @@ export default function DashboardShell() {
 
     };
 
+    const fundCards = funds.map((fund) => (
+        <div
+            key={fund.id}
+            className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 bg-white p-2"
+        >
+            <div className="min-w-0">
+                <p className="truncate text-sm font-semibold text-slate-800">
+                    {fund.name}
+                </p>
+                <p className="text-sm font-bold text-slate-900">
+                    {formatCurrency(fund.balance)}
+                </p>
+                <p className="text-xs text-slate-500">
+                    Available: {formatCurrency(fund.availableBalance)}
+                </p>
+            </div>
 
-    const fundCards = Array.from({ length: 2 }, (_, index) => {
-        const fund = funds[index];
-        return (
-            <DashboardCard
-                key={fund ? `fund-${fund.id}` : `empty-fund-${index}`}
-                title={fund?.name ?? "New Savings Fund"}
-                icon={<PiggyBank className="h-5 w-5 text-slate-600" />}
-                className="flex flex-col p-4"
-            >
-                {fund ? (
-                    <>
-                        <p className="mt-3 text-1xl font-semibold text-slate-900">
-                            {Number(fund.balance).toLocaleString("en-US", {
-                                style: "currency",
-                                currency: "USD",
-                            })}
-                        </p>
-                        <p className="mt-2 text-xs text-slate-500">
-                            Available Balance:{" "}
-                            <span className="font-semibold text-slate-700">
-                                {Number(fund.availableBalance).toLocaleString("en-US", {
-                                    style: "currency",
-                                    currency: "USD",
-                                })}
-                            </span>
-                        </p>
+            <div className="flex shrink-0 gap-1">
+                <button
+                    onClick={() => {
+                        setSelectedFund(fund);
+                        setFundAction("allocate");
 
-                        <div className="mt-auto flex gap-2 pt-2">
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setSelectedFund(fund);
-                                    setFundAction("allocate");
-                                }}
-                                className="rounded-lg bg-green-700 px-3 py-2 text-xs font-medium text-white hover:bg-green-900"
-                            >
-                                Add Money
-                            </button>
+                    }}
+                    className="rounded-lg bg-green-600 px-2 py-1 text-xs text-white"
+                >
+                    Add
+                </button>
 
-                            <button
-                                type="button"
-                                onClick={() => {
-                                    setSelectedFund(fund);
-                                    setFundAction("release");
-                                }}
-                                className="rounded-lg border border-slate-200 px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                            >
-                                Release
-                            </button>
-                        </div>
-                    </>
-                ) : (
-                    <div className="mt-4">
-                        <button
-                            type="button"
-                            onClick={() => setCreateFundOpen(true)}
-                            className="flex items-center gap-1 rounded-lg border border-slate-200 bg-white px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-100"
-                        >
-                            <Plus className="h-4 w-4" />
-                            Create Fund
-                        </button>
-                    </div>
-                )}
-            </DashboardCard>
-        );
-    })
+
+                <button
+                    onClick={() => {
+                        setSelectedFund(fund);
+                        setFundAction("release");
+                    }}
+                    className="rounded-lg border border-slate-200 px-2 py-1 text-xs"
+                >
+                    Release
+                </button>
+
+                <button
+                    onClick={() => {
+                        setSelectedFund(fund)
+                        setFundAction("delete")
+                    }}
+                    className="rounded-lg p-2 text-slate-400 transition-colors hover:bg-red-50 hover:text-red-600"
+                >
+                    <Trash2 size={16} />
+                </button>
+            </div>
+        </div>
+    ));
+
+    {
+        fundToDelete && (
+            <div className="mb-2 rounded-lg border border-red-200 bg-red-50 p-3">
+                <p className="text-xs font-medium text-slate-800">
+                    Delete "{fundToDelete.name}"?
+                </p>
+
+                <p className="mt-1 text-xs text-slate-500">
+                    Any remaining money will be released to your main balance.
+                </p>
+
+                <div className="mt-3 flex justify-end gap-2">
+                    <button
+                        type="button"
+                        onClick={() => setFundToDelete(null)}
+                        className="rounded-md px-3 py-1 text-xs text-slate-600 hover:bg-red-100"
+                    >
+                        Cancel
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={async () => {
+                            try {
+                                await deleteFund(fundToDelete.id);
+                                setFundToDelete(null);
+                                await loadDashboard();
+                            } catch (error) {
+                                console.error("Failed to delete fund:", error);
+                            }
+                        }}
+                        className="rounded-md bg-red-600 px-3 py-1 text-xs font-medium text-white hover:bg-red-700"
+                    >
+                        Delete
+                    </button>
+                </div>
+            </div>
+        )
+    }
     // Loads saved balance from the browser when the dashboard first opens.
 
     useEffect(() => {
-
-        async function loadAccount() {
-
-            try {
-
-                setIsLoadingAccount(true);
-
-                const dashboardData = await getDashboardStats()
-
-                setDashBoardStats(dashboardData)
-
-            } catch (error) {
-
-                console.error(error);
-
-            } finally {
-
-                setIsLoadingAccount(false);
-
-            }
-
-        }
-
-        loadAccount();
-
+        loadDashboard();
     }, []);
 
 
-
     const loadDashboard = async () => {
-
         try {
+            setIsLoadingAccount(true);
 
-
-
-            await syncDashboard();
-
-            await processAutoPay();
+            // Complete dashboard calculations and any backend updates first
+            const stats = await getDashboardStats();
 
             const [
-
                 upcoming,
-
                 overdue,
-
                 paid,
-
-                stats,
-
                 fundsData,
-
                 transactions,
-
-                transactionSummary
-
-
-
+                transactionSummary,
+                incomeData
             ] = await Promise.all([
-
                 getUpcomingBills(),
-
                 getOverdueBills(),
-
                 getPaidBills(),
-
-                getDashboardStats(),
-
                 getFunds(),
-
                 getTransactions(),
-
                 getTransactionSummary(),
-
-
-            ]
-
-            );
-
-            console.log(transactions, "Them transacts are note here")
-
-
-
-            setBills(upcoming);
-
-            setOverDueBills(overdue);
-
-            setPaidBills(paid);
+                getExpectedIncome()
+            ]);
 
             setDashBoardStats(stats);
-
+            setBills(upcoming);
+            setOverDueBills(overdue);
+            setPaidBills(paid);
             setFunds(fundsData);
-
             setTransactions(transactions);
-
             setTransactionSummary(transactionSummary);
-
-
-
-
-
+            setIncomeRecords(incomeData);
         } catch (error) {
-
             console.error("Failed to load dashboard:", error);
-
+        } finally {
+            setIsLoadingAccount(false);
         }
-
-
-
-
-
     };
-
 
 
     function formatEnumLabel(value: string): string {
@@ -502,11 +549,8 @@ export default function DashboardShell() {
 
             {/* Desktop sidebar */}
 
-            <aside className="hidden h-screen w-16 shrink-0 border-r border-slate-200 bg-white md:block">
+            <Sidebar />
 
-                <Sidebar />
-
-            </aside>
 
             {/* Mobile sidebar */}
 
@@ -538,11 +582,7 @@ export default function DashboardShell() {
 
                         </button>
 
-
-
                         <Sidebar />
-
-
 
                     </aside>
 
@@ -554,477 +594,144 @@ export default function DashboardShell() {
 
 
 
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col p-2">
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
 
                 <div className="shrink-0">
 
-                    <Header onMenuClick={() => setIsMobileMenuOpen(true)} />
+                    <Header />
 
                 </div>
 
-                <div className="mt-4 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto lg:overflow-hidden">
+                <div className="mt-4 grid min-h-0 flex-1 grid-cols-1 gap-4 overflow-y-auto lg:grid-cols-10 lg:overflow-hidden">
+                    <div className="flex min-h-0 min-w-0 flex-col gap-4 lg:col-span-7">
 
-                    <section className="lg:shrink-0">
+                        <section className="lg:shrink-0">
 
-                        <div className="flex items-center justify-center rounded-2xl border border-slate-200 bg-slate-50 px-4 py-4 shadow-sm">
+                            <div className="flex items-center justify-center rounded-2xl border border-slate-200 bg-slate-50 px-4 py-2 shadow-sm">
+                                <div className="flex items-center gap-3">
+                                    <button
+                                        onClick={() => setIsIncomeModalOpen(true)}
+                                        className="flex items-center gap-3 rounded-xl bg-green-50 px-3 py-2 text-left transition hover:bg-green-100"
 
+                                    >
 
+                                        <span className="flex h-9 w-9 items-center justify-center rounded-full bg-green-100 text-xl font-semibold text-green-600">
 
-                            <div className="flex items-center gap-3">
+                                            +
 
+                                        </span>
+                                        <div>
 
+                                            <p className="font-medium text-slate-900">
 
-                                <button
-
-                                    onClick={() => setIsIncomeModalOpen(true)}
-
-                                    className="flex items-center gap-3 rounded-xl bg-green-50 px-5 py-3 text-left transition hover:bg-green-100"
-
-                                >
-
-                                    <span className="flex h-9 w-9 items-center justify-center rounded-full bg-green-100 text-xl font-semibold text-green-600">
-
-                                        +
-
-                                    </span>
-
-
-
-                                    <div>
-
-                                        <p className="font-medium text-slate-900">
-
-                                            Add income
-
-                                        </p>
-
-                                        <p className="text-xs text-slate-500">
-
-                                            Record income or payment
-
-                                        </p>
-
-                                    </div>
-
-                                </button>
-
-
-
-                                <button
-
-                                    onClick={() => setIsBillsModalOpen(true)}
-
-                                    className="flex items-center gap-3 rounded-xl bg-blue-50 px-5 py-3 text-left transition hover:bg-blue-100"
-
-                                >
-
-                                    <span className="flex h-9 w-9 items-center justify-center rounded-full bg-blue-100 text-xl font-semibold text-blue-600">
-
-                                        +
-
-                                    </span>
-
-
-
-                                    <div>
-
-                                        <p className="font-medium text-slate-900">
-
-                                            Add bill(s)
-
-                                        </p>
-
-                                        <p className="text-xs text-slate-500">
-
-                                            Record recurring bills
-
-                                        </p>
-
-                                    </div>
-
-                                </button>
-
-
-
-                                <button
-
-                                    onClick={() => setIsSpendingsModalOpen(true)}
-
-                                    className="flex items-center gap-3 rounded-xl bg-orange-50 px-5 py-3 text-left transition hover:bg-orange-100"
-
-                                >
-
-                                    <span className="flex h-9 w-9 items-center justify-center rounded-full bg-orange-100 text-xl font-semibold text-orange-600">
-
-                                        +
-
-                                    </span>
-
-
-
-                                    <div>
-
-                                        <p className="font-medium text-slate-900">
-
-                                            Add spending
-
-                                        </p>
-
-                                        <p className="text-xs text-slate-500">
-
-                                            Record an expense
-
-                                        </p>
-
-                                    </div>
-
-                                </button>
-
-
-
-                            </div>
-
-
-
-                        </div>
-
-                    </section>
-
-
-
-                    {/* Desktop top cards*/}
-
-
-
-                    <section className="hidden gap-4 lg:grid lg:grid-cols-6 lg:shrink-0">
-
-                        <DashboardCard
-
-                            title="Total balance"
-
-                            className="w-full justify-self-center p-3"
-
-                        >
-
-                            <button
-
-                                type="button"
-
-                                onClick={() => setIsStartingBalanceModalOpen(true)}
-
-                                className="w-full text-left"
-
-                            >
-
-                                <div className="mt-3 border-t-4 border-black pt-3">
-
-                                    {isLoadingAccount ? (
-
-                                        <p className="text-xl font-bold">Loading...</p>
-
-                                    ) : stats.currentBalance === null ? (
-
-                                        <>
-
-                                            <p className="text-xl font-bold">Not set</p>
-
-                                            <p className="mt-1 text-xs font-medium text-blue-600">
-
-                                                Set starting balance
+                                                Add income
 
                                             </p>
 
-                                        </>
+                                            <p className="text-xs text-slate-500">
 
-                                    ) : (
-
-                                        <>
-
-                                            <div className="flex items-center justify-between">
-
-                                                <p className="text-2xl font-bold">
-
-                                                    ${stats.currentBalance}
-
-                                                </p>
-
-
-
-                                                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-green-100">
-
-                                                    <WalletCards className="h-5 w-5 text-green-600" />
-
-                                                </div>
-
-                                            </div>
-
-
-
-                                            <p className="mt-1 text-xs text-black-600">
-
-                                                Current active balance
+                                                Record income or payment
 
                                             </p>
 
+                                        </div>
+
+                                    </button>
 
 
-                                            <p className="mt-2 flex items-center gap-1 text-xs font-medium text-slate-500">
 
-                                                <RefreshCw className="h-3 w-3" />
+                                    <button
 
-                                                Adjust
+                                        onClick={() => setIsBillsModalOpen(true)}
+
+                                        className="flex items-center gap-3 rounded-xl bg-blue-50 px-3 py-2 text-left transition hover:bg-blue-100"
+
+                                    >
+
+                                        <span className="flex h-9 w-9 items-center justify-center rounded-full bg-blue-100 text-xl font-semibold text-blue-600">
+
+                                            +
+
+                                        </span>
+
+                                        <div>
+
+                                            <p className="font-medium text-slate-900">
+
+                                                Add bill(s)
 
                                             </p>
 
-                                        </>
+                                            <p className="text-xs text-slate-500">
 
-                                    )}
+                                                Record recurring bills
+
+                                            </p>
+
+                                        </div>
+
+                                    </button>
+
+                                    <button
+
+                                        onClick={() => setIsSpendingsModalOpen(true)}
+
+                                        className="flex items-center gap-3 rounded-xl bg-orange-50 px-3 py-2 text-left transition hover:bg-orange-100"
+
+                                    >
+
+                                        <span className="flex h-9 w-9 items-center justify-center rounded-full bg-orange-100 text-xl font-semibold text-orange-600">
+
+                                            +
+
+                                        </span>
+
+
+
+                                        <div>
+
+                                            <p className="font-medium text-slate-900">
+
+                                                Add spending
+
+                                            </p>
+
+                                            <p className="text-xs text-slate-500">
+
+                                                Record an expense
+
+                                            </p>
+
+                                        </div>
+
+                                    </button>
+
+
 
                                 </div>
 
-                            </button>
 
-                        </DashboardCard>
-
-
-                        <DashboardCard
-
-                            title="Main Account Balance"
-
-                            className="w-full justify-self-center p-3"
-
-                        >
-
-                            <div className="mt-3 border-t-4 border-blue-500 pt-3">
-
-                                {isLoadingAccount ? (
-
-                                    <p className="text-xl font-bold">Loading...</p>
-
-                                ) : stats.accountBalance === null ? (
-
-                                    <p className="text-xl font-bold">$0</p>
-
-                                ) : (
-
-                                    <>
-
-                                        <div className="flex items-center justify-between">
-
-                                            <p className="text-2xl font-bold">
-
-                                                ${stats.accountBalance}
-
-                                            </p>
-
-
-
-                                            <div className="flex h-9 w-9 items-center justify-center rounded-full bg-orange-100">
-
-                                                <HandCoins className="h-5 w-5 text-orange-600" />
-
-                                            </div>
-
-                                        </div>
-
-
-
-                                        <p
-
-                                            className={`mt-1 text-xs ${stats.accountBalance < 0
-
-                                                ? "text-red-600"
-
-                                                : "text-blue-600"
-
-                                                }`}
-
-                                        >
-
-                                            {stats.accountBalance < 0
-
-                                                ? `$${Math.abs(stats.accountBalance)} beyond available funds`
-
-                                                : "Includes unpaid bills and spendable money"}
-
-                                        </p>
-
-                                    </>
-
-                                )}
 
                             </div>
 
-                        </DashboardCard>
+                        </section>
 
 
-                        <DashboardCard title="Total bills due" subtitle={`(${currentMonth})`} className="max-w-[1500px] p-3 [&_h3_span]:block">
 
-                            <div className="mt-3 border-t-4 border-orange-500 pt-3">
+                        {/* Desktop top cards*/}
 
-                                {isLoadingAccount ? (
+                        <section className="hidden items-start gap-4 lg:grid lg:grid-cols-3 lg:shrink-0">
 
-                                    <p className="text-xl font-bold">Loading...</p>
+                            <DashboardCard
 
-                                ) : stats.protectedBills === null ? (
+                                title="Total balance"
+                                background="bg-green-50/60"
 
-                                    <p className="text-xl font-bold">No bills found</p>
-
-                                ) : stats.protectedBills === 0 ? (
-
-                                    <>
-
-                                        <p className="text-xl font-semibold text-stale-400">
-
-                                            All bills paid
-
-                                        </p>
-
-
-
-                                        <p className="mt-1 text-xs text-green-600">
-
-                                            Nothing currently due
-
-                                        </p>
-
-                                    </>
-
-                                ) : (
-
-                                    <>
-
-
-                                        <div className="flex items-center justify-between">
-
-                                            <p className="text-2xl font-bold">
-
-                                                ${stats.protectedBills}
-
-                                            </p>
-
-
-
-                                            <div className="flex h-9 w-9 items-center justify-center rounded-full bg-green-100">
-
-                                                <ReceiptText className="h-5 w-5 text-green-600" />
-
-                                            </div>
-
-                                        </div>
-
-
-
-                                        <p className="mt-1 text-xs text-orange-600">
-
-                                            Total unpaid bills
-
-                                        </p>
-
-
-
-                                    </>
-
-                                )}
-
-                            </div>
-
-                        </DashboardCard>
-
-
-
-                        <DashboardCard
-
-                            title="Spendable money"
-
-                            className="w-full justify-self-center p-3"
-
-                        >
-
-                            <div className="mt-3 border-t-4 border-green-500 pt-3">
-
-                                {isLoadingAccount ? (
-
-                                    <p className="text-xl font-bold">Loading...</p>
-
-                                ) : stats.spendableAmount === null ? (
-
-                                    <p className="text-xl font-bold">$0</p>
-
-                                ) : (
-
-                                    <>
-
-                                        <div className="flex items-center justify-between">
-
-                                            <p className="text-2xl font-bold">
-
-                                                ${stats.spendableAmount}
-
-                                            </p>
-
-
-
-                                            <div className="flex h-9 w-9 items-center justify-center rounded-full bg-orange-100">
-
-                                                <HandCoins className="h-5 w-5 text-orange-600" />
-
-                                            </div>
-
-                                        </div>
-
-
-
-                                        <p
-
-                                            className={`mt-1 text-xs ${stats.spendableAmount < 0
-
-                                                ? "text-red-600"
-
-                                                : "text-green-600"
-
-                                                }`}
-
-                                        >
-
-                                            {stats.spendableAmount < 0
-
-                                                ? `$${Math.abs(stats.spendableAmount)} beyond available funds`
-
-                                                : "Available now"}
-
-                                        </p>
-
-                                    </>
-
-                                )}
-
-                            </div>
-
-                        </DashboardCard>
-
-                        {fundCards}
-
-
-                    </section>
-
-                    <div className="flex flex-col gap-4 lg:min-h-0 lg:flex-1 lg:overflow-y-auto lg:pr-1">
-
-
-
-                        {/*Mobile view top cards */}
-
-
-
-                        <section className="grid grid-cols-2 gap-4 mx-auto max-w-[1500px] lg:hidden">
-
-                                                        <DashboardCard title="Total balance" className="max-w-[250px] p-3">
-
+                                className="w-full justify-self-center p-2"
+                            >
                                 <button
 
                                     type="button"
-
-                                    // Opens modal when card is clicked.
 
                                     onClick={() => setIsStartingBalanceModalOpen(true)}
 
@@ -1032,21 +739,20 @@ export default function DashboardShell() {
 
                                 >
 
-                                    <div className="mt-3 border-t-4 border-green-500 pt-3">
+                                    <div className="mt-3 pt-3">
 
-                                        {stats.currentBalance === null ? (
+                                        {isLoadingAccount ? (
+
+                                            <p className="text-xl font-bold">Loading...</p>
+
+                                        ) : stats.currentBalance === null ? (
 
                                             <>
 
                                                 <p className="text-xl font-bold">Not set</p>
 
-                                                <p
-                                                    // Opens the modal when clicked.
+                                                <p className="mt-1 text-xs font-medium text-blue-600">
 
-                                                    onClick={() => setIsStartingBalanceModalOpen(true)}
-                                                    className="mt-1 text-xs font-medium text-blue-600 hover:underline"
-
-                                                >
                                                     Set starting balance
 
                                                 </p>
@@ -1057,31 +763,38 @@ export default function DashboardShell() {
 
                                             <>
 
-                                                <p className="text-2xl font-bold">
+                                                <div className="flex items-center justify-between">
 
-                                                    ${stats.currentBalance}
+                                                    <p className="text-xl font-bold">
 
-                                                </p>
+                                                        ${stats.currentBalance}
 
-                                                <p className="mt-1 text-xs text-black">
+                                                    </p>
 
-                                                    Current active balance
 
-                                                </p>
 
-                                                <p className="text-xs font-medium text-slate-500">
+                                                    <div className="flex h-9 w-9 items-center justify-center rounded-full bg-green-100">
 
-                                                    <span>⇄</span>
+                                                        <WalletCards className="h-5 w-5 text-green-600" />
 
-                                                    Adjust
+                                                    </div>
 
-                                                </p>
+                                                </div>
+
+                                                <div className="mt-1 flex items-center justify-between gap-2">
+                                                    <p className="text-xs text-slate-600">
+                                                        Current active balance
+                                                    </p>
+
+                                                    <span className="flex shrink-0 items-center gap-1 text-xs font-medium text-blue-500">
+                                                        <RefreshCw className="h-3 w-3" />
+                                                        Adjust
+                                                    </span>
+                                                </div>
 
                                             </>
 
                                         )}
-
-
 
                                     </div>
 
@@ -1089,15 +802,16 @@ export default function DashboardShell() {
 
                             </DashboardCard>
 
+
                             <DashboardCard
 
                                 title="Main Account Balance"
-
-                                className="w-full justify-self-center p-3"
+                                background="bg-blue-50/60"
+                                className="w-full justify-self-center p-2"
 
                             >
 
-                                <div className="mt-3 border-t-4 border-blue-500 pt-3">
+                                <div className="mt-3 pt-3">
 
                                     {isLoadingAccount ? (
 
@@ -1113,7 +827,7 @@ export default function DashboardShell() {
 
                                             <div className="flex items-center justify-between">
 
-                                                <p className="text-2xl font-bold">
+                                                <p className="text-xl font-bold">
 
                                                     ${stats.accountBalance}
 
@@ -1159,9 +873,14 @@ export default function DashboardShell() {
 
                             </DashboardCard>
 
-                            <DashboardCard title="Total bills due" subtitle={`(${currentMonth})`} className="max-w-[1500px] p-3">
 
-                                <div className="mt-3 border-t-4 border-orange-500 pt-3">
+                            <DashboardCard
+                                title="Total bills due"
+                                background="bg-orange-50/60"
+                                subtitle={`(${currentMonth})`}
+                                className="max-w-[1500px] p-3 [&_h3_span]:block">
+
+                                <div className="mt-3 pt-3">
 
                                     {isLoadingAccount ? (
 
@@ -1195,15 +914,26 @@ export default function DashboardShell() {
 
                                         <>
 
-                                            <p className="text-2xl font-bold">
 
-                                                ${stats.protectedBills}
+                                            <div className="flex items-center justify-between">
 
-                                            </p>
+                                                <p className="text-xl font-bold">
+
+                                                    ${stats.protectedBills}
+
+                                                </p>
 
 
 
-                                            <p className="mt-1 text-xs text-blue-600">
+                                                <div className="flex h-9 w-9 items-center justify-center rounded-full bg-green-100">
+
+                                                    <ReceiptText className="h-5 w-5 text-green-600" />
+
+                                                </div>
+
+                                            </div>
+
+                                            <p className="mt-1 text-xs text-orange-600">
 
                                                 Total unpaid bills
 
@@ -1217,685 +947,984 @@ export default function DashboardShell() {
 
                             </DashboardCard>
 
+                        </section>
+
+                        <div className="flex flex-col gap-4 lg:min-h-0 lg:flex-1 lg:overflow-hidden lg:pr-1">
+
+                            {/*Mobile view top cards */}
 
 
-                            <DashboardCard title="Spendable money" className="max-w-[250px] p-3">
+                            <section className="grid grid-cols-2 gap-4 mx-auto max-w-[1500px] lg:hidden">
 
-                                <div className="mt-3 border-t-4 border-blue-500 pt-3">
+                                <DashboardCard title="Total balance" className="max-w-[250px] p-3">
 
-                                    {isLoadingAccount ? (
+                                    <button
 
-                                        <>
+                                        type="button"
+
+                                        // Opens modal when card is clicked.
+
+                                        onClick={() => setIsStartingBalanceModalOpen(true)}
+
+                                        className="w-full text-left"
+
+                                    >
+
+                                        <div className="mt-3 border-t-4 border-green-500 pt-3">
+
+                                            {stats.currentBalance === null ? (
+
+                                                <>
+
+                                                    <p className="text-xl font-bold">Not set</p>
+
+                                                    <p
+                                                        // Opens the modal when clicked.
+
+                                                        onClick={() => setIsStartingBalanceModalOpen(true)}
+                                                        className="mt-1 text-xs font-medium text-blue-600 hover:underline"
+
+                                                    >
+                                                        Set starting balance
+
+                                                    </p>
+
+                                                </>
+
+                                            ) : (
+
+                                                <>
+
+                                                    <p className="text-2xl font-bold">
+
+                                                        ${stats.currentBalance}
+
+                                                    </p>
+
+                                                    <p className="mt-1 text-xs text-black">
+
+                                                        Current active balance
+
+                                                    </p>
+
+                                                    <p className="text-xs font-medium text-slate-500">
+
+                                                        <span>⇄</span>
+
+                                                        Adjust
+
+                                                    </p>
+
+                                                </>
+
+                                            )}
+
+
+
+                                        </div>
+
+                                    </button>
+
+                                </DashboardCard>
+
+                                <DashboardCard
+
+                                    title="Main Account Balance"
+
+                                    className="w-full justify-self-center p-3"
+
+                                >
+
+                                    <div className="mt-3 border-t-4 border-blue-500 pt-3">
+
+                                        {isLoadingAccount ? (
+
                                             <p className="text-xl font-bold">Loading...</p>
 
-                                        </>
+                                        ) : stats.accountBalance === null ? (
 
-                                    ) : stats.spendableAmount === null ? (
-
-                                        <>
                                             <p className="text-xl font-bold">$0</p>
 
-                                        </>
+                                        ) : (
 
-                                    ) : (
+                                            <>
 
-                                        <>
+                                                <div className="flex items-center justify-between">
 
-                                            <p className="text-2xl font-bold">
+                                                    <p className="text-2xl font-bold">
 
-                                                ${stats.spendableAmount}
+                                                        ${stats.accountBalance}
 
-                                            </p>
-
-
-
-                                            <p className="mt-1 text-xs text-green-600">
-
-                                                Available now
-
-                                            </p>
+                                                    </p>
 
 
 
-                                        </>
+                                                    <div className="flex h-9 w-9 items-center justify-center rounded-full bg-orange-100">
 
-                                    )}
+                                                        <HandCoins className="h-5 w-5 text-orange-600" />
 
+                                                    </div>
+
+                                                </div>
+
+
+
+                                                <p
+
+                                                    className={`mt-1 text-xs ${stats.accountBalance < 0
+
+                                                        ? "text-red-600"
+
+                                                        : "text-blue-600"
+
+                                                        }`}
+
+                                                >
+
+                                                    {stats.accountBalance < 0
+
+                                                        ? `$${Math.abs(stats.accountBalance)} beyond available funds`
+
+                                                        : "Includes unpaid bills and spendable money"}
+
+                                                </p>
+
+                                            </>
+
+                                        )}
+
+                                    </div>
+
+                                </DashboardCard>
+
+                                <DashboardCard title="Total bills due" subtitle={`(${currentMonth})`} className="max-w-[1500px] p-3">
+
+                                    <div className="mt-3 border-t-4 border-orange-500 pt-3">
+
+                                        {isLoadingAccount ? (
+
+                                            <p className="text-xl font-bold">Loading...</p>
+
+                                        ) : stats.protectedBills === null ? (
+
+                                            <p className="text-xl font-bold">No bills found</p>
+
+                                        ) : stats.protectedBills === 0 ? (
+
+                                            <>
+
+                                                <p className="text-xl font-semibold text-stale-400">
+
+                                                    All bills paid
+
+                                                </p>
+
+
+
+                                                <p className="mt-1 text-xs text-green-600">
+
+                                                    Nothing currently due
+
+                                                </p>
+
+                                            </>
+
+                                        ) : (
+
+                                            <>
+
+                                                <p className="text-2xl font-bold">
+
+                                                    ${stats.protectedBills}
+
+                                                </p>
+
+
+
+                                                <p className="mt-1 text-xs text-blue-600">
+
+                                                    Total unpaid bills
+
+                                                </p>
+
+                                            </>
+
+                                        )}
+
+                                    </div>
+
+                                </DashboardCard>
+
+
+
+                                <DashboardCard title="Spendable money" className="max-w-[250px] p-3">
+
+                                    <div className="mt-3 border-t-4 border-blue-500 pt-3">
+
+                                        {isLoadingAccount ? (
+
+                                            <>
+                                                <p className="text-xl font-bold">Loading...</p>
+
+                                            </>
+
+                                        ) : stats.spendableAmount === null ? (
+
+                                            <>
+                                                <p className="text-xl font-bold">$0</p>
+
+                                            </>
+
+                                        ) : (
+
+                                            <>
+
+                                                <p className="text-2xl font-bold">
+
+                                                    ${stats.spendableAmount}
+
+                                                </p>
+
+
+
+                                                <p className="mt-1 text-xs text-green-600">
+
+                                                    Available now
+
+                                                </p>
+
+
+
+                                            </>
+
+                                        )}
+
+                                    </div>
+
+                                </DashboardCard>
+                                <div className="grid grid-cols-2 gap-3">
+                                    {fundCards}
                                 </div>
 
-                            </DashboardCard>
-                            {fundCards}
+                            </section>
 
-                        </section>
+                            <section className="grid grid-cols-1 gap-3 xl:h-52 xl:shrink-0 xl:grid-cols-3">
+                                <DashboardCard
+
+                                    title="Recent transactions"
+
+                                    tittle_color="text-green-700"
+
+                                    subtitle={`(${currentMonth})`}
+
+                                    className="w-full p-3 xl:flex xl:min-h-0 xl:flex-col xl:overflow-hidden"
+
+                                >
+
+                                    <div className="mt-3 max-h-40 xl:max-h-none xl:min-h-0 xl:flex-1 space-y-2 overflow-y-auto pr-1 text-sm">
+
+                                        {isLoadingAccount ? (
+
+                                            <p className="text-sm text-slate-500">
+
+                                                Loading...
+
+                                            </p>
+
+                                        ) : transactions.length === 0 ? (
+
+                                            <div className="flex min-h-24 flex-col items-center justify-center text-center">
+
+                                                <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-slate-100">
+
+                                                    <ReceiptText className="h-5 w-5 text-slate-500" />
+
+                                                </div>
 
 
-                        <section className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+
+                                                <p className="text-sm font-medium text-slate-700">
+
+                                                    No transactions yet
+
+                                                </p>
 
 
 
-                            <DashboardCard
+                                                <p className="mt-1 text-xs text-slate-400">
 
-                                title="Recent transactions"
+                                                    Add income or spending to see your activity here.
 
-                                tittle_color="text-green-700"
-
-                                subtitle={`(${currentMonth})`}
-
-                                className="w-full justify-self-center p-3"
-
-                            >
-
-                                <div className="mt-3 max-h-40 space-y-2 overflow-y-auto pr-1 text-sm">
-
-                                    {isLoadingAccount ? (
-
-                                        <p className="text-sm text-slate-500">
-
-                                            Loading...
-
-                                        </p>
-
-                                    ) : transactions.length === 0 ? (
-
-                                        <div className="flex min-h-24 flex-col items-center justify-center text-center">
-
-                                            <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-slate-100">
-
-                                                <ReceiptText className="h-5 w-5 text-slate-500" />
+                                                </p>
 
                                             </div>
 
+                                        ) : (
 
+                                            <div className="space-y-3">
 
-                                            <p className="text-sm font-medium text-slate-700">
+                                                {transactions.map((transaction) => (
+                                                    <div
+                                                        key={transaction.id}
+                                                        className="flex items-center justify-between rounded-xl border border-slate-200 p-2"
+                                                    >
+                                                        <div className="min-w-0 flex-1">
+                                                            <p className="font-medium text-slate-900">
+                                                                {transaction.name}
+                                                            </p>
 
-                                                No transactions yet
+                                                            <p className="text-xs text-slate-500">
+                                                                {transaction.transactionDate}
 
-                                            </p>
+                                                                {" • "}
 
+                                                                {transaction.transactionSource === "SPENDING"
 
+                                                                    ? "Spending"
 
-                                            <p className="mt-1 text-xs text-slate-400">
+                                                                    : transaction.transactionSource === "BILL"
 
-                                                Add income or spending to see your activity here.
+                                                                        ? "Bill"
 
-                                            </p>
+                                                                        : "Income"}
 
-                                        </div>
+                                                                {" • "}
 
-                                    ) : (
+                                                                {transaction.category}
 
-                                        <div className="space-y-3">
+                                                                {" • "}
+                                                                <span className="text-slate-600">
+                                                                    {transaction.fundName}
+                                                                </span>
+                                                            </p>
+                                                        </div>
 
-                                            {transactions.map((transaction) => (
-                                                <div
-                                                    key={transaction.id}
-                                                    className="flex items-center justify-between rounded-xl border border-slate-200 p-2"
-                                                >
-                                                    <div className="min-w-0 flex-1">
-                                                        <p className="font-medium text-slate-900">
-                                                            {transaction.name}
-                                                        </p>
+                                                        <div className="flex shrink-0 flex-col items-end gap-2">
+                                                            <p
+                                                                className={`font-semibold ${transaction.type === "INFLOW"
+                                                                    ? "text-green-600"
+                                                                    : "text-orange-600"
+                                                                    }`}
+                                                            >
+                                                                ${transaction.amount.toFixed(2)}
+                                                            </p>
 
-                                                        <p className="text-xs text-slate-500">
-                                                            {transaction.transactionDate}
+                                                            {transaction.autoPaid ? (
+                                                                <span className="rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-700">
+                                                                    Auto-paid
+                                                                </span>
+                                                            ) : (
 
-                                                            {" • "}
+                                                                <button
+                                                                    type="button"
+                                                                    onClick={() => {
+                                                                        setTransactionToReverse(transaction.id);
+                                                                        setReverseReason("");
+                                                                        setReverseError("");
+                                                                    }}
+                                                                    className="rounded-lg bg-orange-300 px-3 py-1 text-xs font-medium text-white hover:bg-orange-400"
+                                                                >
+                                                                    Reverse
+                                                                </button>
 
-                                                            {transaction.transactionSource === "SPENDING"
+                                                            )}
+                                                        </div>
 
-                                                                ? "Spending"
-
-                                                                : transaction.transactionSource === "BILL"
-
-                                                                    ? "Bill"
-
-                                                                    : "Income"}
-
-                                                            {" • "}
-
-                                                            {transaction.category}
-
-                                                            {" • "}
-                                                            <span className="text-slate-600">
-                                                                {transaction.fundName}
-                                                            </span>
-                                                        </p>
                                                     </div>
 
-                                                    <div className="flex shrink-0 flex-col items-end gap-2">
-                                                        <p
-                                                            className={`font-semibold ${transaction.type === "INFLOW"
-                                                                ? "text-green-600"
-                                                                : "text-orange-600"
-                                                                }`}
-                                                        >
-                                                            ${transaction.amount.toFixed(2)}
-                                                        </p>
+                                                ))}
 
-                                                        {transaction.autoPaid ? (
-                                                            <span className="rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-700">
-                                                                Auto-paid
-                                                            </span>
-                                                        ) : (
+                                            </div>
+
+                                        )}
+
+                                    </div>
+
+                                </DashboardCard>
+
+                                <DashboardCard
+
+                                    title="Upcoming Bills"
+                                    subtitle="(Next 30 days)"
+                                    tittle_color="text-blue-700"
+                                    className="w-full p-3 xl:flex xl:min-h-0 xl:flex-col xl:overflow-hidden">
+
+                                    <div className="mt-3 max-h-40 xl:max-h-none xl:min-h-0 xl:flex-1 space-y-2 overflow-y-auto pr-1">
+
+                                        {bills.length === 0 ? (
+
+                                            <div className="flex min-h-24 flex-col items-center justify-center text-center">
+
+                                                <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-blue-100 text-lg text-blue-600">
+
+                                                    📅
+
+                                                </div>
+
+
+
+                                                <p className="text-sm font-medium text-slate-700">
+
+                                                    No upcoming bills
+
+                                                </p>
+
+
+
+                                                <p className="mt-1 text-xs text-slate-400">
+
+                                                    Add a bill to keep track of upcoming payments.
+
+                                                </p>
+
+                                            </div>
+
+                                        ) : (
+
+                                            <div className="space-y-3">
+
+                                                {bills.map((bill) => (
+
+                                                    <div
+
+                                                        key={bill.id}
+
+                                                        className="flex items-center justify-between rounded-xl border border-slate-200 p-2"
+                                                    >
+                                                        <div>
+
+                                                            <p className="font-medium text-slate-900">
+
+                                                                {bill.billName}
+
+                                                            </p>
+
+                                                            <p className="text-xs text-slate-500">
+                                                                {bill.category} • Due {bill.dueDate}
+
+                                                            </p>
+
+                                                            {bill.autoPay && (
+                                                                <span className="rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-700">
+
+                                                                    Auto-pay
+                                                                </span>
+                                                            )}
+
+                                                        </div>
+                                                        <div className="shrink-0 text-right">
+
+                                                            <p className="font-semibold text-slate-900">
+                                                                ${bill.estimatedAmount}
+
+                                                            </p>
 
                                                             <button
+
                                                                 type="button"
+
                                                                 onClick={() => {
-                                                                    setTransactionToReverse(transaction.id);
-                                                                    setReverseReason("");
-                                                                    setReverseError("");
+
+                                                                    setBillToPay(bill)
+                                                                    setAmountPaid("");
+                                                                    setPaymentError("");
+                                                                    setPaymentFundId(bill.fundId ?? null);
+
                                                                 }}
-                                                                className="rounded-lg bg-orange-300 px-3 py-1 text-xs font-medium text-white hover:bg-orange-400"
+
+                                                                className={
+
+                                                                    bill.autoPay
+
+                                                                        ? "rounded-lg bg-emerald-900 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-700"
+                                                                        : "rounded-lg bg-green-600 px-3 py-1 text-xs font-medium text-white hover:bg-green-700"
+                                                                }
+
                                                             >
-                                                                Reverse
+
+                                                                Mark Paid
+
                                                             </button>
 
-                                                        )}
+                                                        </div>
+
                                                     </div>
 
-                                                </div>
-
-                                            ))}
-
-                                        </div>
-
-                                    )}
-
-                                </div>
-
-                            </DashboardCard>
-
-
-
-
-
-                            <DashboardCard
-
-                                title="Upcoming Bills"
-                                subtitle="(Next 30 days)"
-                                tittle_color="text-blue-700"
-                                className="w-full justify-self-center p-3">
-
-                                <div className="mt-3 max-h-40 space-y-2 overflow-y-auto pr-1">
-
-                                    {bills.length === 0 ? (
-
-                                        <div className="flex min-h-24 flex-col items-center justify-center text-center">
-
-                                            <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-blue-100 text-lg text-blue-600">
-
-                                                📅
+                                                ))}
 
                                             </div>
 
-
-
-                                            <p className="text-sm font-medium text-slate-700">
-
-                                                No upcoming bills
-
-                                            </p>
+                                        )}
 
 
 
-                                            <p className="mt-1 text-xs text-slate-400">
-
-                                                Add a bill to keep track of upcoming payments.
-
-                                            </p>
-
-                                        </div>
-
-                                    ) : (
-
-                                        <div className="space-y-3">
-
-                                            {bills.map((bill) => (
-
-                                                <div
-
-                                                    key={bill.id}
-
-                                                    className="flex items-center justify-between rounded-xl border border-slate-200 p-2"
-
-                                                >
-
-                                                    <div>
-
-                                                        <p className="font-medium text-slate-900">
-
-                                                            {bill.billName}
-
-                                                        </p>
+                                    </div>
 
 
 
-                                                        <p className="text-xs text-slate-500">
-
-                                                            {bill.category} • Due {bill.dueDate}
-
-                                                        </p>
-
-                                                        {bill.autoPay && (
-
-                                                            <span className="rounded-full bg-green-100 px-2 py-0.5 text-xs font-medium text-green-700">
-
-                                                                Auto-pay
-
-                                                            </span>
-
-                                                        )}
-
-                                                    </div>
+                                </DashboardCard>
 
 
 
-                                                    <div className="text-right">
+                                <DashboardCard title="Over due bills" tittle_color="text-red-700" className="w-full p-3 xl:flex xl:min-h-0 xl:flex-col xl:overflow-hidden">
 
-                                                        <p className="font-semibold text-slate-900">
+                                    <div className="mt-3 max-h-40 xl:max-h-none xl:min-h-0 xl:flex-1 space-y-2 overflow-y-auto pr-1 text-sm">
 
-                                                            ${bill.estimatedAmount}
+                                        {isLoadingBills ? (
 
-                                                        </p>
+                                            <p className="text-sm text-slate-500">Loading bills...</p>
 
+                                        ) : overDueBills.length === 0 ? (
 
+                                            <div className="flex min-h-24 flex-col items-center justify-center text-center">
 
-                                                        <button
+                                                <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-red-100">
 
-                                                            type="button"
-
-                                                            onClick={() => {
-
-                                                                setBillToPay(bill)
-
-                                                                setAmountPaid("");
-
-                                                                setPaymentError("");
-
-                                                                setPaymentFundId(bill.fundId ?? null);
-
-                                                            }}
-
-                                                            className={
-
-                                                                bill.autoPay
-
-                                                                    ? "rounded-lg bg-emerald-900 px-3 py-1 text-xs font-medium text-white hover:bg-emerald-700"
-
-                                                                    : "rounded-lg bg-green-600 px-3 py-1 text-xs font-medium text-white hover:bg-green-700"
-
-                                                            }
-
-
-
-                                                        >
-
-                                                            Mark Paid
-
-                                                        </button>
-
-                                                    </div>
+                                                    <CircleCheckBig className="h-5 w-5 text-red-500" />
 
                                                 </div>
 
-                                            ))}
-
-                                        </div>
-
-                                    )}
 
 
+                                                <p className="text-sm font-medium text-slate-700">
 
-                                </div>
+                                                    No overdue bills
+
+                                                </p>
 
 
 
-                            </DashboardCard>
+                                                <p className="mt-1 text-xs text-slate-400">
 
+                                                    You're all caught up!
 
-
-                            <DashboardCard title="Over due bills" tittle_color="text-red-700" className="w-full p-3 justify-self-center p-3">
-
-                                <div className="mt-3 max-h-40 space-y-2 overflow-y-auto pr-1 text-sm">
-
-                                    {isLoadingBills ? (
-
-                                        <p className="text-sm text-slate-500">Loading bills...</p>
-
-                                    ) : overDueBills.length === 0 ? (
-
-                                        <div className="flex min-h-24 flex-col items-center justify-center text-center">
-
-                                            <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-red-100">
-
-                                                <CircleCheckBig className="h-5 w-5 text-red-500" />
+                                                </p>
 
                                             </div>
 
+                                        ) : (
 
+                                            <div className="space-y-3">
 
-                                            <p className="text-sm font-medium text-slate-700">
+                                                {overDueBills.map((bill) => (
 
-                                                No overdue bills
+                                                    <div
 
-                                            </p>
+                                                        key={bill.id}
 
+                                                        className="flex items-center justify-between rounded-xl border border-slate-200 p-2"
 
+                                                    >
 
-                                            <p className="mt-1 text-xs text-slate-400">
+                                                        <div>
 
-                                                You're all caught up!
+                                                            <p className="font-medium text-slate-900">
 
-                                            </p>
+                                                                {bill.billName}
 
-                                        </div>
-
-                                    ) : (
-
-                                        <div className="space-y-3">
-
-                                            {overDueBills.map((bill) => (
-
-                                                <div
-
-                                                    key={bill.id}
-
-                                                    className="flex items-center justify-between rounded-xl border border-slate-200 p-2"
-
-                                                >
-
-                                                    <div>
-
-                                                        <p className="font-medium text-slate-900">
-
-                                                            {bill.billName}
-
-                                                        </p>
+                                                            </p>
 
 
 
-                                                        <p className="text-xs text-slate-500">
+                                                            <p className="text-xs text-slate-500">
 
-                                                            {bill.category} • Due {bill.dueDate}
+                                                                {bill.category} • Due {bill.dueDate}
 
-                                                        </p>
-
-
-
-                                                    </div>
+                                                            </p>
 
 
 
-                                                    <div className="text-right">
-
-                                                        <p className="font-semibold text-slate-900">
-
-                                                            ${bill.estimatedAmount.toFixed(2)}
-
-                                                        </p>
+                                                        </div>
 
 
 
-                                                        <button
+                                                        <div className="shrink-0 text-right">
 
-                                                            type="button"
+                                                            <p className="font-semibold text-slate-900">
 
-                                                            onClick={() => {
+                                                                ${bill.estimatedAmount.toFixed(2)}
 
-                                                                setBillToPay(bill)
+                                                            </p>
 
-                                                                setAmountPaid("");
 
-                                                                setPaymentError("");
-                                                                setPaymentFundId(bill.fundId ?? null);
 
-                                                            }}
+                                                            <button
 
-                                                            className="rounded-lg bg-red-700 px-3 py-1 text-xs font-medium text-white hover:bg-red-950"
+                                                                type="button"
 
-                                                        >
+                                                                onClick={() => {
 
-                                                            Mark Paid
+                                                                    setBillToPay(bill)
 
-                                                        </button>
+                                                                    setAmountPaid("");
+
+                                                                    setPaymentError("");
+                                                                    setPaymentFundId(bill.fundId ?? null);
+
+                                                                }}
+
+                                                                className="rounded-lg bg-red-700 px-3 py-1 text-xs font-medium text-white hover:bg-red-950"
+
+                                                            >
+
+                                                                Mark Paid
+
+                                                            </button>
+
+                                                        </div>
 
                                                     </div>
 
+                                                ))}
+
+
+
+                                            </div>
+
+                                        )}
+
+
+
+                                    </div>
+
+
+
+                                </DashboardCard>
+
+                            </section>
+
+                            <section className="grid grid-cols-1 gap-1 xl:h-45 xl:shrink-0 xl:grid-cols-3">
+
+                                <DashboardCard
+                                    title="Expected income"
+                                    tittle_color="text-green-700"
+                                    className="w-full p-3 xl:flex xl:min-h-0 xl:flex-col xl:overflow-hidden"
+                                >
+                                    <div className="mt-1 max-h-40 xl:max-h-none xl:min-h-0 xl:flex-1 space-y-3 overflow-y-auto pr-1 text-sm">
+
+                                        {isLoadingAccount ? (
+                                            <p className="text-sm text-slate-500">Loading...</p>
+
+                                        ) : incomeRecords.length === 0 ? (
+                                            <div className="flex min-h-24 flex-col items-center justify-center text-center">
+                                                <div className="mb-2 flex h-10 w-10 items-center justify-center rounded-full bg-slate-100">
+                                                    <Wallet className="h-5 w-5 text-slate-500" />
                                                 </div>
 
-                                            ))}
+                                                <p className="text-sm font-medium text-slate-700">
+                                                    No expected income
+                                                </p>
 
+                                                <p className="mt-1 text-xs text-slate-400">
+                                                    Add recurring income to see expected payments here.
+                                                </p>
+                                            </div>
 
+                                        ) : (
+                                            <>
+                                                {unrecordedIncome.length > 0 && (
+                                                    <div className="space-y-1">
+                                                        <p className="text-xs font-semibold uppercase tracking-wide text-orange-600">
+                                                            Unrecorded
+                                                        </p>
 
-                                        </div>
+                                                        {unrecordedIncome.map((income) => (
+                                                            <div
+                                                                key={income.id}
+                                                                className="flex items-center justify-between gap-1 rounded-xl border border-orange-200 px-2 py-1"
+                                                            >
+                                                                <div className="min-w-0">
+                                                                    <p className="font-medium text-slate-900">
+                                                                        {income.description || income.category}
+                                                                    </p>
+                                                                    <p className="text-xs text-slate-500">
+                                                                        Expected {income.expectedDate}
+                                                                    </p>
+                                                                </div>
 
-                                    )}
+                                                                <div className="flex shrink-0 flex-col items-end gap-1">
+                                                                    <p className="font-semibold text-green-600">
+                                                                        ${income.expectedAmount.toFixed(2)}
+                                                                    </p>
 
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setIncomeToReceive(income)}
+                                                                        className="rounded-lg bg-green-600 px-1 py-1 text-xs font-medium text-white hover:bg-green-700"
+                                                                    >
+                                                                        Record
+                                                                    </button>
+                                                                </div>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                )}
 
+                                                {upcomingIncome.length > 0 && (
+                                                    <div className="space-y-2">
+                                                        <p className="text-xs font-semibold uppercase tracking-wide text-green-500">
+                                                            Upcoming
+                                                        </p>
 
-                                </div>
+                                                        {upcomingIncome.map((income) => (
+                                                            <div
+                                                                key={income.id}
+                                                                className="flex items-center justify-between gap-2 rounded-xl border border-slate-200 p-2"
+                                                            >
+                                                                <div className="min-w-0">
+                                                                    <p className="font-medium text-slate-900">
+                                                                        {income.description || income.category}
+                                                                    </p>
+                                                                    <p className="text-xs text-slate-500">
+                                                                        Expected {income.expectedDate}
+                                                                    </p>
+                                                                </div>
 
+                                                                <div className="flex shrink-0 flex-col items-end gap-2">
+                                                                    <p className="font-semibold text-green-600">
+                                                                        ${income.expectedAmount.toFixed(2)}
+                                                                    </p>
 
-
-                            </DashboardCard>
-
-
-
-
-
-                        </section>
-
-                        <section className="grid grid-cols-1 gap-3 xl:grid-cols-4">
-
-
-
-                            <DashboardCard
-
-                                title="Total Spending"
-
-                                subtitle={`(${currentMonth})`}
-
-                                className="w-full justify-self-center p-2.5"
-
-                            >
-
-                                <div className="mt-2">
-
-                                    <div className="flex items-center justify-between">
-
-                                        <p className="text-base font-semibold text-orange-600">
-
-                                            ${transactionSummary?.totalExpenses.toFixed(2) ?? "0.00"}
-
-                                        </p>
-
-
-
-                                        <div className="flex h-7 w-7 items-center justify-center rounded-full bg-orange-100">
-
-                                            <TrendingDown className="h-4 w-4 text-orange-600" />
-
-                                        </div>
-
+                                                                    <button
+                                                                        type="button"
+                                                                        onClick={() => setIncomeToReceive(income)}
+                                                                        className="rounded-lg bg-green-600 px-3 py-1 text-xs font-medium text-white hover:bg-green-700"
+                                                                    >
+                                                                        Mark received
+                                                                    </button>
+                                                                </div>
+                                                            </div>
+                                                        ))}
+                                                    </div>
+                                                )}
+                                            </>
+                                        )}
                                     </div>
+                                </DashboardCard>
 
 
 
-                                    <div className="mt-1.5 space-y-0.5 text-xs text-slate-500">
+                                {/* Spending & Income */}
+                                <DashboardCard
+                                    title="Spending & Income"
+                                    subtitle={`(${currentMonth})`}
+                                    className="w-full p-3 xl:flex xl:min-h-0 xl:flex-col xl:overflow-hidden"
+                                >
+                                    <div className="mt-2 grid grid-cols-2 divide-x divide-slate-200">
 
-                                        <div className="flex justify-between">
+                                        {/* Spending */}
+                                        <div className="min-w-0 pr-3">
+                                            <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
+                                                <TrendingDown className="h-4 w-4 text-orange-600" />
+                                                Spending
+                                            </div>
 
-                                            <span>Bills</span>
+                                            <p className="mt-1 text-lg font-bold text-orange-600">
+                                                ${transactionSummary?.totalExpenses.toFixed(2) ?? "0.00"}
+                                            </p>
 
-                                            <span>
+                                            <div className="mt-2 space-y-1 text-xs text-slate-500">
+                                                <div className="flex justify-between gap-2">
+                                                    <span>Bills</span>
+                                                    <span className="font-medium text-slate-700">
+                                                        ${transactionSummary?.totalBillExpenses.toFixed(2) ?? "0.00"}
+                                                    </span>
+                                                </div>
 
-                                                ${transactionSummary?.totalBillExpenses.toFixed(2) ?? "0.00"}
-
-                                            </span>
-
+                                                <div className="flex justify-between gap-2">
+                                                    <span>Other</span>
+                                                    <span className="font-medium text-slate-700">
+                                                        ${transactionSummary?.totalOtherExpenses.toFixed(2) ?? "0.00"}
+                                                    </span>
+                                                </div>
+                                            </div>
                                         </div>
 
+                                        {/* Income */}
+                                        <div className="min-w-0 pl-3">
+                                            <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
+                                                <TrendingUp className="h-4 w-4 text-green-600" />
+                                                Income
+                                            </div>
 
+                                            <p className="mt-1 text-lg font-bold text-green-600">
+                                                ${transactionSummary?.totalIncome.toFixed(2) ?? "0.00"}
+                                            </p>
 
-                                        <div className="flex justify-between">
-
-                                            <span>Other</span>
-
-                                            <span>
-
-                                                ${transactionSummary?.totalOtherExpenses.toFixed(2) ?? "0.00"}
-
-                                            </span>
-
+                                            <p className="mt-2 text-xs text-slate-500">
+                                                Recorded through {formatDate(new Date())}
+                                            </p>
                                         </div>
-
                                     </div>
-
-                                </div>
-
-                            </DashboardCard>
+                                </DashboardCard>
 
 
+                                {/* Highest Categories */}
+                                <DashboardCard
+                                    title="Highest Categories"
+                                    subtitle={`(${currentMonth})`}
+                                    className="w-full p-3 xl:flex xl:min-h-0 xl:flex-col xl:overflow-hidden"
+                                >
+                                    <div className="mt-2 grid grid-cols-2 divide-x divide-slate-200">
 
-                            <DashboardCard
+                                        {/* Highest Spending Category */}
+                                        <div className="min-w-0 pr-3">
+                                            <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
+                                                <ChartPie className="h-4 w-4 shrink-0 text-orange-600" />
+                                                Spending
+                                            </div>
 
-                                title="Total Income"
+                                            <p className="mt-1 break-words text-sm font-semibold text-orange-600">
+                                                {transactionSummary?.topSpendingCategory?.category ?? "—"}
+                                            </p>
 
-                                subtitle={`(${currentMonth})`}
-
-                                className="w-full justify-self-center p-2.5"
-
-                            >
-
-                                <div className="mt-2">
-
-                                    <div className="flex items-center justify-between">
-
-                                        <p className="text-base font-semibold text-green-600">
-
-                                            ${transactionSummary?.totalIncome.toFixed(2) ?? "0.00"}
-
-                                        </p>
-
-
-
-                                        <div className="flex h-7 w-7 items-center justify-center rounded-full bg-green-100">
-
-                                            <TrendingUp className="h-4 w-4 text-green-600" />
-
+                                            <p className="mt-2 text-xs text-slate-500">
+                                                ${transactionSummary?.topSpendingCategory?.totalAmount.toFixed(2) ?? "0.00"} spent
+                                            </p>
                                         </div>
 
-                                    </div>
+                                        {/* Highest Bill Category */}
+                                        <div className="min-w-0 pl-3">
+                                            <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
+                                                <ReceiptText className="h-4 w-4 shrink-0 text-blue-600" />
+                                                Bills
+                                            </div>
 
-                                    <p className="mt-1.5 text-[11px] text-slate-500">
+                                            <p className="mt-1 break-words text-sm font-semibold text-blue-600">
+                                                {transactionSummary?.topBillCategory?.category
+                                                    ? transactionSummary.topBillCategory.category.charAt(0).toUpperCase() +
+                                                    transactionSummary.topBillCategory.category.slice(1).toLowerCase()
+                                                    : "—"}
+                                            </p>
 
-                                        Recorded through {formatDate(new Date())}
-
-                                    </p>
-
-                                </div>
-
-                            </DashboardCard>
-
-                            <DashboardCard
-
-                                title="Highest Spending Category"
-
-                                subtitle={`(${currentMonth})`}
-
-                                className="w-full justify-self-center p-2.5"
-
-                            >
-
-                                <div className="mt-2">
-
-                                    <div className="flex items-center justify-between">
-
-                                        <p className="text-base font-semibold text-orange-600">
-
-                                            {transactionSummary?.topSpendingCategory?.category ?? "—"}
-
-                                        </p>
-
-
-
-                                        <div className="flex h-7 w-7 items-center justify-center rounded-full bg-orange-100">
-
-                                            <ChartPie className="h-4 w-4 text-orange-600" />
-
+                                            <p className="mt-2 text-xs text-slate-500">
+                                                ${transactionSummary?.topBillCategory?.totalAmount.toFixed(2) ?? "0.00"} spent
+                                            </p>
                                         </div>
-
                                     </div>
+                                </DashboardCard>
 
 
 
-                                    <p className="mt-1.5 text-[11px] text-slate-500">
+                            </section>
 
-                                        ${transactionSummary?.topSpendingCategory?.totalAmount.toFixed(2) ?? "0.00"} spent this month
-
-                                    </p>
-
-                                </div>
-
-                            </DashboardCard>
-
-
-
-                            <DashboardCard
-
-                                title="Highest Bill Category"
-
-                                subtitle={`(${currentMonth})`}
-
-                                className="w-full justify-self-center p-2.5"
-
-                            >
-
-                                <div className="mt-2">
-
-                                    <div className="flex items-center justify-between">
-
-                                        <p className="text-base font-semibold text-orange-600">
-
-                                            {transactionSummary?.topBillCategory?.category
-
-                                                ? transactionSummary.topBillCategory.category.charAt(0).toUpperCase() +
-
-                                                transactionSummary.topBillCategory.category.slice(1).toLowerCase()
-
-                                                : "—"}
-
-                                        </p>
-
-
-
-                                        <div className="flex h-7 w-7 items-center justify-center rounded-full bg-blue-100">
-
-                                            <ReceiptText className="h-4 w-4 text-blue-600" />
-
-                                        </div>
-
-                                    </div>
-
-
-
-                                    <p className="mt-1.5 text-[11px] text-slate-500">
-
-                                        ${transactionSummary?.topBillCategory?.totalAmount.toFixed(2) ?? "0.00"} spent this month
-
-                                    </p>
-
-                                </div>
-
-                            </DashboardCard>
-
-
-
-                        </section>
+                        </div>
                     </div>
 
+                    <div className="flex min-h-0 min-w-0 flex-col gap-3 rounded-2xl border border-slate-200 bg-white p-4 lg:col-span-3">
+                        <DashboardCard
+                            title="Bills Overview"
+                            className="flex min-h-0 flex-1 flex-col justify-between p-5"
+                        >
 
+                            <p className="text-sm text-slate-500">
+                                {new Date().toLocaleDateString("en-US", {
+                                    month: "long",
+                                    year: "numeric",
+                                })}
+                            </p>
+
+                            <div className="mt-5 flex items-start justify-between">
+                                <div>
+                                    <p className="text-base font-semibold text-slate-900">
+                                        {nextIncomeDate
+                                            ? "Due Before Next Income"
+                                            : `Due in ${todayDate.toLocaleDateString("en-US", { month: "long" })}`}
+                                    </p>
+
+                                    <p className="text-xs text-slate-500">
+                                        {formattedCutoffDate}
+                                    </p>
+                                </div>
+
+                                <p className="text-2xl font-bold text-red-900">
+                                    {formatCurrency(projection?.billsDueBeforeNextIncome ?? 0)}
+                                </p>
+                            </div>
+
+                            <div className="mt-3 rounded-2xl bg-violet-50 p-3">
+
+                                <div className="flex justify-between text-sm">
+                                    <span>Covered through Funds</span>
+
+                                    <span className="font-semibold">{formatCurrency(projection?.coveredByFunds ?? 0)}</span>
+                                </div>
+
+                                <div className="mt-1 flex justify-between text-sm">
+                                    <span>Needed from Main Balance</span>
+                                    <span className="font-semibold">{formatCurrency(projection?.neededFromMainBalance ?? 0)}</span>
+                                </div>
+
+                                <div className="my-3 border-t border-violet-200" />
+
+                                <p className="text-sm text-slate-600">
+                                    Balance After These Bills
+                                </p>
+
+                                <p className="text-2xl font-bold text-green-600">
+                                    {formatCurrency(projection?.projectedMainBalance ?? 0)}
+                                </p>
+
+                            </div>
+
+                            <div className="mt-5">
+
+                                <div className="flex items-start justify-between gap-3">
+                                    <p className="min-w-0 flex-1 text-sm font-semibold">
+                                        Monthly Bills Covered Before Next Income
+                                    </p>
+                                    <p className="shrink-0 text-lg font-bold">
+                                        {coveragePercentage.toFixed(0)}%
+                                    </p>
+
+                                </div>
+
+                                <div className="mt-2 h-3 overflow-hidden rounded-full bg-green-100">
+                                    <div
+                                        className="h-full rounded-full bg-green-600"
+                                        style={{ width: `${Math.min(100, Math.max(0, coveragePercentage))}%` }}
+                                    />
+                                </div>
+
+                                <div className="mt-2 flex justify-between gap-2 text-xs text-slate-500">
+
+                                    <span>
+                                        {formatCurrency(projection?.coveredBillsAmount ?? 0)} of{" "}
+                                        {formatCurrency(projection?.monthlyBillsTotal ?? 0)}
+                                    </span>
+
+                                    <span>
+                                        {Math.max(0, 100 - coveragePercentage).toFixed(0)}% remaining
+                                    </span>
+                                </div>
+                            </div>
+
+                        </DashboardCard>
+                        <DashboardCard
+                            title={
+                                <div className="flex w-full items-center justify-between gap-4">
+                                    <span>Funds ({funds.length} of 5)</span>
+                                    <button
+                                        onClick={() => setCreateFundOpen(true)}
+                                        disabled={funds.length >= 5}
+                                        className="ml-auto inline-flex items-center gap-1.5 rounded-lg bg-green-600 px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-green-700 disabled:cursor-not-allowed disabled:opacity-40"
+                                    >
+                                        + Add Fund
+                                    </button>
+                                </div>
+                            }
+                            className="flex h-44 min-h-0 shrink-0 flex-col p-3"
+                        >
+                            {funds.length === 0 ? (
+                                <p className="py-4 text-center text-m text-slate-600">
+                                    No funds yet. Set money aside for what matters.
+                                </p>
+                            ) : (
+                                <div className="mt-2 min-h-0 flex-1 space-y-2 overflow-y-auto">
+                                    {fundCards}
+                                </div>)}
+                        </DashboardCard>
+                    </div>
 
                 </div>
 
@@ -1974,9 +2003,107 @@ export default function DashboardShell() {
 
             )}
 
+            {incomeToReceive && (
+                <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40">
+                    <div className="w-full max-w-sm rounded-xl bg-white p-6 shadow-lg">
 
+                        <h2 className="text-lg font-semibold text-slate-900">
+                            Record income
+                        </h2>
 
+                        <p className="mt-1 text-sm text-slate-500">
+                            {incomeToReceive.description || incomeToReceive.category}
+                        </p>
 
+                        <div className="mt-4">
+                            <label className="block text-sm font-medium text-slate-700">
+                                Amount received
+                            </label>
+
+                            {incomeError && (
+                                <p className="mt-1 text-xs text-red-500">
+                                    {incomeError}
+                                </p>
+                            )}
+
+                            <input
+                                type="number"
+                                min="0.01"
+                                step="0.01"
+                                value={receivedAmount}
+                                placeholder={incomeToReceive.expectedAmount.toFixed(2)}
+                                onChange={(e) => {
+                                    setReceivedAmount(e.target.value);
+                                    setIncomeError("");
+                                }}
+                                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                            />
+                        </div>
+
+                        <div className="mt-4">
+                            <label className="block text-sm font-medium text-slate-700">
+                                Date received
+                            </label>
+
+                            <input
+                                type="date"
+                                value={receivedDate}
+                                max={new Date().toLocaleDateString("en-CA")}
+                                onChange={(e) => setReceivedDate(e.target.value)}
+                                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                            />
+                        </div>
+
+                        <div className="mt-4">
+                            <label className="block text-sm font-medium text-slate-700">
+                                Deposit into
+                            </label>
+
+                            <select
+                                value={incomeFundId ?? ""}
+                                onChange={(e) =>
+                                    setIncomeFundId(
+                                        e.target.value === "" ? null : Number(e.target.value)
+                                    )
+                                }
+                                className="mt-1 w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+                            >
+                                <option value="">Main Balance</option>
+
+                                {funds.map((fund) => (
+                                    <option key={fund.id} value={fund.id}>
+                                        {fund.name}
+                                    </option>
+                                ))}
+                            </select>
+                        </div>
+
+                        <div className="mt-6 flex justify-end gap-3">
+                            <button
+                                type="button"
+                                disabled={receivingIncome}
+                                onClick={() => {
+                                    setIncomeToReceive(null);
+                                    setReceivedAmount("");
+                                    setIncomeError("");
+                                }}
+                                className="rounded-lg border px-4 py-2 text-sm"
+                            >
+                                Cancel
+                            </button>
+
+                            <button
+                                type="button"
+                                disabled={receivingIncome}
+                                onClick={handleReceiveIncome}
+                                className="rounded-lg bg-green-600 px-4 py-2 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
+                            >
+                                {receivingIncome ? "Recording..." : "Record Income"}
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            )}
 
             {billToPay && (
 
@@ -2175,18 +2302,14 @@ export default function DashboardShell() {
                 <IncomeModal
 
                     onClose={() => setIsIncomeModalOpen(false)}
-
                     onSaveSuccess={async () => {
 
                         await loadDashboard();
-
                         setIsIncomeModalOpen(false);
-
+                    }
                     }
 
-                    }
-
-
+                    funds={funds}
 
                 />
 
@@ -2318,6 +2441,16 @@ export default function DashboardShell() {
                     setFundAction(null);
                 }}
                 onRelease={handleReleaseFund}
+            />
+
+            <DeleteFundModal
+                key={`delete-${selectedFund?.id ?? "none"}`}
+                fund={fundAction === "delete" ? selectedFund : null}
+                onClose={() => {
+                    setSelectedFund(null);
+                    setFundAction(null);
+                }}
+                onDelete={handleDeleteFund}
             />
 
 

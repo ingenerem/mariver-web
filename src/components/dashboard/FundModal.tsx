@@ -3,6 +3,7 @@
 
 import { FormEvent, useState } from "react";
 import type { Fund } from "@/types/fund";
+import { Trash2, X } from "lucide-react";
 
 // ========================================
 // CREATE FUND MODAL
@@ -486,4 +487,101 @@ export function ReleaseFundModal({
       </div>
     </div>
   );
+}
+
+
+type DeleteFundModalProps = {
+    fund: Fund | null;
+    onClose: () => void;
+    onDelete: (fundId: number) => Promise<void>;
+};
+
+export function DeleteFundModal({
+    fund,
+    onClose,
+    onDelete,
+}: DeleteFundModalProps) {
+    const [isDeleting, setIsDeleting] = useState(false);
+    const [error, setError] = useState("");
+    if (!fund) return null;
+
+    const handleDelete = async () => {
+        try {
+            setIsDeleting(true);
+            setError("");
+            await onDelete(fund.id);
+            onClose();
+        } catch {
+            setError("Failed to delete fund. Please try again.");
+        } finally {
+            setIsDeleting(false);
+        }
+    };
+
+    return (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4">
+            <div className="w-full max-w-sm rounded-2xl bg-white p-5 shadow-xl">
+
+                <div className="flex items-center justify-between">
+                    <h2 className="text-base font-semibold text-slate-800">
+                        Delete Fund
+                    </h2>
+
+                    <button onClick={onClose} disabled={isDeleting}>
+                        <X size={18} className="text-slate-400" />
+                    </button>
+                </div>
+
+                <div className="mt-4 rounded-xl bg-red-50 p-3">
+                    <div className="flex items-center gap-2 text-red-700">
+                        <Trash2 size={17} />
+                        <span className="text-sm font-semibold">
+                            {fund.name}
+                        </span>
+                    </div>
+
+                    <p className="mt-2 text-sm text-slate-600">
+                        Are you sure you want to delete this fund?
+                    </p>
+
+                    {fund.balance > 0 && (
+                        <p className="mt-2 text-sm text-slate-600">
+                            The remaining{" "}
+                            <span className="font-semibold">
+                                {fund.balance.toLocaleString("en-US", {
+                                    style: "currency",
+                                    currency: "USD",
+                                })}
+                            </span>{" "}
+                            will be released to your main balance.
+                        </p>
+                    )}
+                </div>
+
+                {error && (
+                    <p className="mt-3 text-xs text-red-600">{error}</p>
+                )}
+
+                <div className="mt-5 flex justify-end gap-2">
+                    <button
+                        type="button"
+                        onClick={onClose}
+                        disabled={isDeleting}
+                        className="rounded-lg border border-slate-200 px-4 py-2 text-sm text-slate-600 hover:bg-slate-50"
+                    >
+                        Cancel
+                    </button>
+
+                    <button
+                        type="button"
+                        onClick={handleDelete}
+                        disabled={isDeleting}
+                        className="rounded-lg bg-red-600 px-4 py-2 text-sm font-medium text-white hover:bg-red-700 disabled:opacity-50"
+                    >
+                        {isDeleting ? "Deleting..." : "Delete Fund"}
+                    </button>
+                </div>
+            </div>
+        </div>
+    );
 }

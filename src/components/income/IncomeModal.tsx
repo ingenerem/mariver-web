@@ -1,15 +1,20 @@
+import { createIncome } from "@/lib/incomeApi";
 import { createTransactions } from "@/lib/transactionApi";
-import { TransactionRequest, TransactionType } from "@/types/transaction";
+import { Fund } from "@/types/fund";
+import { createIncomes } from "@/lib/incomeApi";
 import { useEffect, useState } from "react";
+import { CreateIncomeRequest } from "@/types/Income";
+
 type IncomeModalProps = {
 
   // Function used to close the modal.
   onClose: () => void;
   //Function to update on success  
   onSaveSuccess: () => void;
+  funds: Fund[];
 };
 
-type TempTransaction = TransactionRequest & {
+type TempIncome = CreateIncomeRequest & {
   id: string;
 };
 
@@ -17,11 +22,14 @@ type TempTransaction = TransactionRequest & {
 export default function IncomeModal({
   onClose,
   onSaveSuccess,
+  funds,
 }: IncomeModalProps) {
 
 
-  // Stores the list of bills added in this modal.
-  const [incomeList, setIncome] = useState<TempTransaction[]>([]);
+  const [incomeType, setIncomeType] = useState<"ONE_TIME" | "RECURRING">("ONE_TIME");
+
+  // Stores the list of incomes added in this modal.
+  const [incomeList, setIncome] = useState<TempIncome[]>([]);
 
   // Stores what the user types for the new bill name.
   const [incomeCategory, setIncomeCategory] = useState("");
@@ -38,8 +46,10 @@ export default function IncomeModal({
     () => new Date().toLocaleDateString("en-CA")
   );
 
-  const [IncomeType, setIncomeType] = useState("");
   const [description, setDescription] = useState("");
+
+  const [intervalValue, setIntervalValue] = useState("1");
+  const [intervalUnit, setIntervalUnit] = useState<"DAY" | "WEEK" | "MONTH" | "YEAR">("WEEK");
 
   // Stores validation errors shown to the user.
   const [error, setError] = useState("");
@@ -48,8 +58,12 @@ export default function IncomeModal({
   const [isSavingIncomes, setIsSavingIncomes] = useState(false);
   const [saveError, setSaveError] = useState("");
 
+  const [selectedFundId, setSelectedFundId] = useState<number | null>(null);
+
   const createTempId = () =>
     `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+
+  const today = new Date().toLocaleDateString("en-CA");
 
 
   const INCOME_CATEGORIES = [
@@ -61,22 +75,19 @@ export default function IncomeModal({
     "Other",
   ] as const;
 
-    const handleRemoveIncome = (id: string) => {
+  const handleRemoveIncome = (id: string) => {
     setIncome((incomeList) =>
       incomeList.filter((income) => income.id !== id)
     );
   };
 
+
   return (
 
-
-
-    // Full-screen overlay behind the modal.
-    // fixed + inset-0 makes it cover the whole screen.
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/30 backdrop-blur-[1px]">
 
       {/* Main modal container */}
-      <div className="flex max-h-[85vh] w-full max-w-4xl flex-col rounded-2xl bg-white p-6 shadow-xl">
+      <div className="flex h-[100vh] max-h-[100vh] w-full max-w-4xl flex-col rounded-2xl bg-white p-6 shadow-xl">
 
         {/* Header section */}
         <div className="mb-5 flex items-start justify-between">
@@ -117,11 +128,37 @@ export default function IncomeModal({
             Add a new Income
           </h3>
 
+          <div className="mt-4 flex items-center gap-6">
+
+            <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+              <input
+                type="radio"
+                name="incomeType"
+                value="RECURRING"
+                checked={incomeType === "RECURRING"}
+                onChange={() => setIncomeType("RECURRING")}
+                className="accent-green-600"
+              />
+              Recurring
+            </label>
+            <label className="flex cursor-pointer items-center gap-2 text-sm text-slate-700">
+              <input
+                type="radio"
+                name="incomeType"
+                value="ONE_TIME"
+                checked={incomeType === "ONE_TIME"}
+                onChange={() => setIncomeType("ONE_TIME")}
+                className="accent-green-600"
+              />
+              One-time
+            </label>
+          </div>
+
           {/* Responsive grid for the bill inputs */}
           <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-[1.5fr_1fr_1fr_auto]">
 
             <div>
-                           <label className="block text-sm font-medium text-slate-700">
+              <label className="block text-sm font-medium text-slate-700">
                 Name <span className="text-red-500">*</span>
               </label>
 
@@ -130,7 +167,7 @@ export default function IncomeModal({
                 placeholder="e.g. Company name"
                 value={incomeName}
                 onChange={(event) => setIncomeName(event.target.value)}
-                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-green-500 focus:ring-2 focus:ring-green-100"
               />
 
             </div>
@@ -186,7 +223,7 @@ export default function IncomeModal({
 
                 // Restricts values between 1 and 31.
                 min="1"
-                max="31"
+                max={incomeType === "ONE_TIME" ? today : undefined}
                 value={incomeDate}
                 onChange={(e) => setIncomeDate(e.target.value)}
                 className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm
@@ -197,6 +234,33 @@ export default function IncomeModal({
               />
             </div>
 
+            {incomeType === "ONE_TIME" && (
+              <div>
+                <label className="block text-sm font-medium text-slate-700">
+                  Fund
+                </label>
+
+                <select
+                  value={selectedFundId ?? ""}
+                  onChange={(e) =>
+                    setSelectedFundId(
+                      e.target.value === "" ? null : Number(e.target.value)
+                    )
+                  }
+                  className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-green-500 focus:ring-2 focus:ring-green-200"
+                >
+                  <option value="">Main balance</option>
+
+                  {funds.map((fund) => (
+                    <option key={fund.id} value={fund.id}>
+                      {fund.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+
 
             <div>
 
@@ -204,37 +268,79 @@ export default function IncomeModal({
               <div className="mt-1 flex gap-2">
 
               </div>
+
+
             </div>
 
 
 
-            {/* Description + Add Spending */}
-            <div className="md:col-span-12">
-              <label className="block text-sm font-medium text-slate-700">
-                Description
-              </label>
-
-              <div className="mt-1 grid grid-cols-1 gap-4 md:grid-cols-12 md:items-center">
-                <textarea
-                  value={description}
-                  onChange={(event) => setDescription(event.target.value)}
-                  placeholder="e.g. Bi-Weekly paycheck"
-                  rows={2}
-                  maxLength={255}
-                  className="w-full resize-none rounded-xl border border-slate-300 px-3 py-2 text-sm
-                 outline-none focus:border-green-600 focus:ring-2 focus:ring-green-100
-                 md:col-span-9"
-                />
+            {/* Description + Add income */}
+            <div className="md:col-span-4">
 
 
-                <button
-                  type="button"
-                  onClick={handleAddIncome}
-                  className="w-full rounded-xl bg-green-600 px-5 py-2 text-sm font-medium
-                 text-white hover:bg-green-700 md:col-span-3"
-                >
-                  Add income
-                </button>
+              <div className="md:col-span-12 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                {incomeType === "RECURRING" && (
+                  <div className="md:col-span-12 flex flex-wrap gap-4">
+                    <div className="w-32">
+                      <label className="block text-sm font-medium text-slate-700">
+                        Repeat every <span className="text-red-500">*</span>
+                      </label>
+                      <input
+                        type="number"
+                        min="1"
+                        step="1"
+                        value={intervalValue}
+                        onChange={(e) => setIntervalValue(e.target.value)}
+                        className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-green-500 focus:ring-2 focus:ring-green-200"
+                      />
+                    </div>
+
+                    <div className="w-32">
+                      <label className="block text-sm font-medium text-slate-700">
+                        Interval <span className="text-red-500">*</span>
+                      </label>
+                      <select
+                        value={intervalUnit}
+                        onChange={(e) =>
+                          setIntervalUnit(e.target.value as "DAY" | "WEEK" | "MONTH" | "YEAR")
+                        }
+                        className="mt-1 w-full rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-green-500 focus:ring-2 focus:ring-green-200"
+                      >
+                        <option value="DAY">Days</option>
+                        <option value="WEEK">Weeks</option>
+                        <option value="MONTH">Months</option>
+                        <option value="YEAR">Years</option>
+                      </select>
+                    </div>
+                  </div>
+                )}
+
+                {/* Description + Add Income */}
+                <div className="md:col-span-12">
+                  <label className="block text-sm font-medium text-slate-700">
+                    Description
+                  </label>
+
+                  <div className="mt-1 grid grid-cols-1 gap-4 md:grid-cols-12 md:items-center">
+                    <textarea
+                      value={description}
+                      onChange={(event) => setDescription(event.target.value)}
+                      placeholder="e.g. Bi-Weekly paycheck"
+                      rows={2}
+                      maxLength={255}
+                      className="w-full resize-none rounded-xl border border-slate-300 px-3 py-2 text-sm outline-none focus:border-green-600 focus:ring-2 focus:ring-green-100 md:col-span-9"
+                    />
+
+                    <button
+                      type="button"
+                      onClick={handleAddIncome}
+                      className="w-full rounded-xl bg-green-600 px-5 py-2 text-sm font-medium text-white hover:bg-green-700 md:col-span-3"
+                    >
+                      Add income
+                    </button>
+                  </div>
+                </div>
+
               </div>
             </div>
           </div>
@@ -253,8 +359,7 @@ export default function IncomeModal({
 
 
 
-        <div className="flex-1 overflow-y-auto pr-1">
-
+        <div className="min-h-32 flex-1 overflow-y-auto pr-1">
 
           {/* Bills list section */}
           <div className="mt-4 mb-2">
@@ -274,6 +379,12 @@ export default function IncomeModal({
                     <div>
                       <p className="font-medium text-slate-900">{income.category}</p>
                     </div>
+
+                    <p className="mt-1 text-xs text-slate-500">
+                      {income.incomeType === "RECURRING"
+                        ? `Every ${income.intervalValue} ${income.intervalUnit?.toLowerCase()}(s) • Starts ${income.date}`
+                        : `One-time • ${income.date}`}
+                    </p>
 
                     <p className="font-semibold text-slate-900">
                       {"$" + income.amount}
@@ -308,10 +419,9 @@ export default function IncomeModal({
             type="button"
             onClick={onClose}
             disabled={isSavingIncomes}
-            className={`rounded-xl border border-slate-300 px-4 py-2 text-sm font-medium
-    ${isSavingIncomes
-                ? "cursor-not-allowed opacity-50"
-                : "text-slate-700 hover:bg-slate-50"
+            className={`rounded-xl border border-slate-300 px-4 py-2 text-sm font-medium ${isSavingIncomes
+              ? "cursor-not-allowed opacity-50"
+              : "text-slate-700 hover:bg-slate-50"
               }`}
           >
             Cancel
@@ -342,70 +452,82 @@ export default function IncomeModal({
     </div>
   );
 
-  // Adds the typed bill into the bills list.
+  // Adds the typed income into the bills list.
   function handleAddIncome() {
-
-    // Prevents empty information from being added.
-    if (incomeCategory.trim() === "" || IncomeAmount.trim() === "") {
-      // Shows validation message to the user.
-      setError("Please fill up all required fields.");
+    if (
+      !incomeName.trim() ||
+      !incomeCategory.trim() ||
+      !IncomeAmount.trim() ||
+      !incomeDate
+    ) {
+      setError("Please fill out all required fields.");
       return;
     }
 
-    // Clears previous error once validation passes.
-    setError("");
     const amount = Number(IncomeAmount);
 
-    const transactionType: TransactionType = "INFLOW";
-    const newIncome: TempTransaction = {
+    if (!Number.isFinite(amount) || amount <= 0) {
+      setError("Amount must be greater than zero.");
+      return;
+    }
 
+    if (
+      incomeType === "RECURRING" &&
+      (!Number.isInteger(Number(intervalValue)) || Number(intervalValue) < 1)
+    ) {
+      setError("Repeat interval must be a positive whole number.");
+      return;
+    }
+
+    setError("");
+
+    const id = createTempId();
+
+    const newIncome: TempIncome = {
       id: createTempId(),
+      incomeType,
       name: incomeName.trim(),
-      amount,
-      type: transactionType,
-      description,
       category: incomeCategory.trim(),
-      transactionSource: "INCOME",
-      transactionDate: incomeDate,
+      description,
+      amount: Number(IncomeAmount),
+      date: incomeDate,
+      fundId: incomeType === "ONE_TIME" ? selectedFundId : null,
+      ...(incomeType === "RECURRING" && {
+        intervalValue: Number(intervalValue),
+        intervalUnit,
+      }),
     };
 
-    setIncome([...incomeList, newIncome]);
+    setIncome(previous => [...previous, newIncome]);
 
-    // Clears the form after adding the bill.
+    setIncomeName("");
     setIncomeAmount("");
     setIncomeCategory("");
-
+    setDescription("");
   }
 
-  // Saving Bills to the backend
+  // Saving incomes to the backend
+
 
   async function handleSaveIncomes() {
-
     try {
       setIsSavingIncomes(true);
       setSaveError("");
 
+      const incomes: CreateIncomeRequest[] = incomeList.map(
+        ({ id, ...income }) => income
+      );
 
-      // API call will go here next
-      setIsSavingIncomes(true);
+      await createIncomes(incomes);
 
-
-      const response = await createTransactions(incomeList);
-
-      console.log("createTransactions response:", response);
-      // await new Promise((resolve) => setTimeout(resolve, 5000));
-
-      onSaveSuccess()
-
+      onSaveSuccess();
       onClose();
     } catch (error) {
+      console.error("Failed to save income:", error);
       setSaveError("Could not save income. " + error);
-      console.log(error)
     } finally {
       setIsSavingIncomes(false);
     }
-
   }
-
 
 }

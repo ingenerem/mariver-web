@@ -175,7 +175,9 @@ export default function TransactionsPage() {
 
                             <div>
                                 <h2 className="font-semibold text-slate-900">
-                                    October activity
+                                    {new Date().toLocaleString("en-US", {
+                                        month: "long",
+                                    })} Activity
                                 </h2>
 
                                 <p className="mt-0.5 text-xs text-slate-400">

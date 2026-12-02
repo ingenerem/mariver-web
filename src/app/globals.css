@@ -25,3 +25,34 @@ body {
   color: var(--foreground);
   font-family: Arial, Helvetica, sans-serif;
 }
+
+@keyframes money-direction {
+  0% {
+    transform: translateX(0);
+    opacity: 1;
+  }
+
+  65% {
+    transform: translateX(12px);
+    opacity: 1;
+  }
+
+  85% {
+    transform: translateX(18px);
+    opacity: 0;
+  }
+
+  86% {
+    transform: translateX(0);
+    opacity: 0;
+  }
+
+  100% {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+.animate-money-direction {
+  animation: money-direction 3.5s ease-in-out infinite;
+}

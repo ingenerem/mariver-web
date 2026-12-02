@@ -90,3 +90,19 @@ export async function releaseFund(
 
     return response.json();
 }
+
+export async function deleteFund(fundId: number): Promise<void> {
+    const token = localStorage.getItem("mariver_token");
+
+    const response = await fetch(`${API_URL}/api/funds/${fundId}`, {
+        method: "DELETE",
+        headers: {
+            Authorization: `Bearer ${token}`,
+        },
+    });
+
+    if (!response.ok) {
+        throw new Error("Failed to delete fund");
+    }
+}
+

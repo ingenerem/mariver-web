@@ -1,10 +1,11 @@
 type DashboardCardProps = {
-  title: string;
+  title?: React.ReactNode;
   tittle_color?: string;
   subtitle?: string;
   icon?: React.ReactNode;
   children: React.ReactNode;
   className?: string;
+  background?: string;
 };
 
 export default function DashboardCard({
@@ -14,10 +15,11 @@ export default function DashboardCard({
   icon,
   children,
   className = "",
+  background = "bg-slate-50",
 }: DashboardCardProps) {
   return (
     <div
-      className={`rounded-2xl border border-slate-200 bg-slate-50 shadow-sm ${className}`}
+      className={`rounded-2xl border border-slate-200 ${background} shadow-sm ${className}`}
     >
       <div className="flex items-center gap-2">
         {icon && (
